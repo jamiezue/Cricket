@@ -36,6 +36,14 @@
         bowlerEnd: { x: 50, y: 29 }
     };
 
+    // Batting control schemes: how forgiving the timing window is
+    const SCHEMES = {
+        arcade:   { win: 1.7, hint: 'Arcade \u2014 wide timing window and your shot is steered into the nearest gap.' },
+        standard: { win: 1.0, hint: 'Standard \u2014 balanced timing windows, you choose footwork & shot.' },
+        pro:      { win: 0.7, hint: 'Pro \u2014 tight window, hidden sweet-spot, bigger power for perfect timing.' }
+    };
+    const KIND_NAMES = { stock: 'STOCK', yorker: 'YORKER', bouncer: 'BOUNCER', slower: 'SLOWER BALL' };
+
     // ==========================================
     // 1. PROCEDURAL WEB AUDIO ENGINE
     // ==========================================
@@ -123,6 +131,11 @@
         mode: 'ai',
         difficulty: 'normal',
         timeScale: 1,
+        batScheme: 'standard',
+        form: 0,                // batting form 0-3 (chained perfect timings)
+        rhythm: 0,              // bowling rhythm 0-3 (chained perfect releases)
+        meter: null,
+        bounceOver: -1, bounceCount: 0,
         role: 'host',
         innings: 1,
         battingSide: 'p1',
@@ -263,6 +276,7 @@
     }
 
     function clearPendingTimers() {
+        stopMeter(true);
         if (state.runUpRaf) { cancelAnimationFrame(state.runUpRaf); state.runUpRaf = null; }
         state.runUpTimers.forEach(clearTimeout);
         state.runUpTimers = [];
@@ -364,9 +378,27 @@
         return Boolean(b && idx !== state.lastBowlerIdx && b.oversBowled < maxBowlerOvers());
     }
 
+    function curScheme() { return state.mode === 'ai' ? state.batScheme : 'standard'; }
+
+    function updateBadges() {
+        const fb = $('formBadge'), rb = $('rhythmBadge');
+        const bat = isLocalBatting();
+        if (fb) {
+            fb.style.display = bat && state.form > 0 ? 'inline-block' : 'none';
+            fb.textContent = 'FORM ' + '\u25CF'.repeat(state.form) + '\u25CB'.repeat(3 - state.form);
+            fb.classList.toggle('hot', state.form >= 3);
+        }
+        if (rb) {
+            rb.style.display = !bat && state.mode === 'ai' && state.rhythm > 0 ? 'inline-block' : 'none';
+            rb.textContent = 'RHYTHM ' + '\u25CF'.repeat(state.rhythm) + '\u25CB'.repeat(3 - state.rhythm);
+            rb.classList.toggle('hot', state.rhythm >= 3);
+        }
+    }
+
     function updateHud() {
         const team = state[state.battingSide];
         if (!team) return;
+        updateBadges();
         const tag = state.battingSide === 'p1' ? 'YOU' : (state.mode === 'ai' ? 'AI' : 'P2');
         setText('battingTeamTag', tag);
         setText('liveScore', team.score);
@@ -612,7 +644,7 @@
 
     function resetFielders(sec = 0.9) {
         state.field.forEach(f => runFielder(f.id, f, sec));
-        document.querySelectorAll('.fielder.catching').forEach(e => e.classList.remove('catching'));
+        document.querySelectorAll('.fielder.catching, .fielder.dive, .fielder.throwing, .fielder.fumble').forEach(e => e.classList.remove('catching', 'dive', 'throwing', 'fumble'));
     }
 
     // ==========================================
@@ -952,10 +984,11 @@
 
         return {
             ballXY, elXY, popText, dust,
-            speedGun(kmh, variation) {
+            speedGun(kmh, variation, kind) {
                 const el = $('speedGun'); if (!el) return;
                 const names = { seam: 'SEAM', inswing: 'IN-SWING', outswing: 'OUT-SWING', legspin: 'LEG-SPIN', offspin: 'OFF-SPIN' };
-                el.innerHTML = `<small>${names[variation] || 'DELIVERY'}</small><b>${Math.round(kmh)}</b> <span>km/h</span>`;
+                const label = (kind && kind !== 'stock') ? `<em>${KIND_NAMES[kind]}</em> \u00B7 ${names[variation] || 'DELIVERY'}` : (names[variation] || 'DELIVERY');
+                el.innerHTML = `<small>${label}</small><b>${Math.round(kmh)}</b> <span>km/h</span>`;
                 if (el.animate) el.animate([
                     { opacity: 0, transform: 'translateX(-24px)' },
                     { opacity: 1, transform: 'translateX(0)', offset: 0.1 },
@@ -1079,8 +1112,9 @@
         const skill = bw ? 0.8 + bw.bowlSkill / 250 : 1;
         const humid = (c.humidity || 55) >= 80 ? 1.2 : 1;
         const spinF = clamp(1.35 - d.speed / 130, 0.45, 1);
-        const sw = humid * seamMul * skill;
-        const sp = spinMul * spinF * skill;
+        const rm = 1 + 0.1 * (d.rhythm || 0);       // a bowler in rhythm gets more from the ball
+        const sw = humid * seamMul * skill * rm;
+        const sp = spinMul * spinF * skill * rm;
         const v = d.variation === 'spin' ? 'offspin' : d.variation;
         switch (v) {
             case 'inswing': return { air: 1.4 * sw, turn: 1.5 * sw };
@@ -1107,6 +1141,7 @@
             startX, aimX, aimY, air: mv.air, turn: mv.turn, finalX,
             b, tb, T: tb + ta, bounceH, endH: bounceH * 0.368, relH: 55,
             lengthCat: getLengthCategoryFromY(aimY),
+            kind: d.kind || 'stock',
             wide: Math.abs(finalX - 50) > PH.wideLimit,
             pitchedLeg: aimX > 50 + PH.stumpHalf + 0.5
         };
@@ -1135,6 +1170,14 @@
         d.mv = deliveryMoves(d);
         const plan = planDelivery(d);
         d.extra = plan.wide ? 'wide' : (Math.random() < (d.speed >= 150 ? 0.04 : 0.012) ? 'noball' : null);
+        // at most two bouncers an over; a third is a no-ball
+        const team = state[state.battingSide];
+        const ov = team ? Math.floor(team.balls / 6) : 0;
+        if (state.bounceOver !== ov) { state.bounceOver = ov; state.bounceCount = 0; }
+        if (d.kind === 'bouncer') {
+            state.bounceCount++;
+            if (state.bounceCount > 2 && d.extra !== 'wide') d.extra = 'noball';
+        }
         d.field = state.field.map(f => ({ ...f }));
         return d;
     }
@@ -1144,7 +1187,8 @@
 
     function timingWindows(plan) {
         const st = currentStriker();
-        const perfect = Math.max(45, 0.085 * plan.T) + ((st ? st.timing : 72) - 72) * 0.5;
+        const k = SCHEMES[curScheme()].win * (1 + 0.08 * state.form);
+        const perfect = (Math.max(45, 0.085 * plan.T) + ((st ? st.timing : 72) - 72) * 0.5) * k;
         return { perfect, good: perfect * 2.2, miss: perfect * 3.8 };
     }
 
@@ -1209,7 +1253,7 @@
         recalcGeom();
 
         if (delivery.extra === undefined) finalizeDelivery(delivery);
-        const plan = planDelivery(delivery);
+        let plan = planDelivery(delivery);
         state.plan = plan;
         state.activeDelivery = delivery;
         state.ballInFlight = true;
@@ -1226,16 +1270,28 @@
         }
 
         const isSpin = ['legspin', 'offspin'].includes(delivery.variation);
-        const aiSwings = aiBatterShot && aiBatterShot.type !== 'leave';
+        let aiSwings = aiBatterShot && aiBatterShot.type !== 'leave';
+
+        if (delivery.meter) startReleaseMeter(delivery);
+        updateBadges();
 
         playBowlerRunUp(() => {
             if (myId !== state.deliveryId || !state.ballInFlight) return;
+            if (delivery.meter) {
+                // the release decides where the ball really lands; the batter reacts to the ball that was bowled
+                applyRelease(delivery);
+                plan = planDelivery(delivery);
+                state.plan = plan;
+                if (plan.wide) delivery.extra = 'wide'; else if (delivery.extra === 'wide') delivery.extra = null;
+                aiBatterShot = generateAIShot(delivery);
+                aiSwings = aiBatterShot && aiBatterShot.type !== 'leave';
+            }
             setStatus(isLocalBatting()
                 ? 'Aim (Mouse/Arrows), crease (WASD), swing (SPACE)!'
                 : `${(delivery.variation === 'legspin' ? 'Leg-spin' : delivery.variation === 'offspin' ? 'Off-spin' : delivery.variation === 'inswing' ? 'In-swing' : delivery.variation === 'outswing' ? 'Out-swing' : 'Seam')} — ball on its way.`);
 
             state.flightT0 = performance.now();
-            FX.speedGun(delivery.speed, delivery.variation);
+            FX.speedGun(delivery.speed, delivery.variation, delivery.kind);
             let bounced = false;
             let aiSwung = false;
 
@@ -1295,11 +1351,14 @@
         state.swingDone = true;
         const pressMs = performance.now() - state.flightT0;
         const depth = getActiveVal('footworkGroup');
+        const type = getActiveVal('shotTypeGroup');
+        let angle = state.shotAngle;
+        if (curScheme() === 'arcade') angle = assistAngle(type, angle, state.plan);
         state.pendingShot = {
             guard: getActiveVal('batterGuardGroup'),
             footwork: depth,
-            type: getActiveVal('shotTypeGroup'),
-            angle: state.shotAngle,
+            type,
+            angle,
             timing: classifyTiming(pressMs, state.plan, depth)
         };
         playSwingAnim(state.pendingShot.type);
@@ -1409,6 +1468,12 @@
             const P = pathPos(path, tEnd);
             res.pick = { f: 'bowler', short: 'BOWLER', t: tEnd, x: P.x, y: P.y, virtual: true };
         }
+        // a hurried or diving stop can be fumbled
+        if (!opts.noRand && !res.pick.virtual) {
+            const fo = fielders.find(f => f.id === res.pick.f);
+            const slack = fo ? res.pick.t - reachTime(fo, res.pick, 0) : 1;
+            if (Math.random() < (slack < 0 ? 0.08 : 0.025)) res.pick.fumble = true;
+        }
         // second-nearest fielder backs up
         let b2 = null, br = Infinity;
         fielders.forEach(f => {
@@ -1425,7 +1490,7 @@
     // Evaluate attempted runs against the fielder's throw. Times are seconds since contact.
     function evalRuns(sim, n, tcall, safety = null) {
         const P = sim.pick;
-        const tRel = P.t + PH.gather;
+        const tRel = P.t + PH.gather + (P.fumble ? 0.3 : 0);
         const Tk = (k) => tcall + PH.runStart + k * PH.runCross;
         const res = { n, completed: n, runOutAt: 0, outBatter: null, throws: [], tEnd: 0, tcall };
         let kcur = 0;
@@ -1446,7 +1511,9 @@
         res.throws.push({ from: { x: P.x, y: P.y }, to: endPoint(end), t0: tRel, t1: arr });
         let prevEnd = end;
         let lastArr = arr;
+        let missEnd = null;
         for (let k = kcur; k <= n; k++) {
+            missEnd = null;
             if (k > kcur) {
                 const e2 = prevEnd === 'B' ? 'K' : 'B';
                 const t0 = lastArr + PH.relay;
@@ -1468,7 +1535,15 @@
                     res.tEnd = lastArr + 0.5;
                     return res;
                 }
+                if (safety === null) missEnd = prevEnd;
             }
+        }
+        // a direct-hit attempt at the unmanned bowler's end that misses runs away: overthrow
+        if (missEnd === 'B' && safety === null && len > 14 && Math.random() < 0.4) {
+            res.overthrow = { to: { x: 50 + rnd(-9, 9), y: 18 }, t0: lastArr, t1: lastArr + 0.7 };
+            res.completed = n + 1;
+            res.tEnd = Math.max(Tk(n + 1) + 0.25, res.overthrow.t1 + 0.25);
+            return res;
         }
         res.tEnd = Math.max(Tk(n) + 0.25, lastArr + 0.25);
         return res;
@@ -1483,6 +1558,30 @@
             if (!ev.runOutAt) return n;
         }
         return 0;
+    }
+
+    // ---------- Arcade aim assist ----------
+    const SHOT_ARC = {
+        defend: [-40, -20, 0, 20, 40],
+        ground: [-55, -35, -15, 0, 15, 35, 55],
+        cutpull: [-115, -95, -75, 75, 95, 115],
+        sweep: [45, 65, 90, 115, 135],
+        loft: [-50, -30, -10, 10, 30, 50]
+    };
+    function assistAngle(type, angle, plan) {
+        const arcs = SHOT_ARC[type];
+        if (!arcs || !plan) return angle;
+        const near = arcs.filter(a => Math.abs(a - angle) <= 40);
+        if (!near.length) return angle;
+        const cp = contactPointFor(plan);
+        let best = angle, bs = -Infinity;
+        near.forEach(a => {
+            const path = buildHit({ type, angle: a }, 3, cp, true);
+            const sm = simulateFielding(path, { noOut: true, noRand: true });
+            const sc = (sm.boundary ? 100 + (sm.boundary === 6 ? 5 : 0) : (sm.pick ? sm.pick.t : 0)) - Math.abs(a - angle) * 0.08;
+            if (sc > bs) { bs = sc; best = a; }
+        });
+        return best;
     }
 
     // ---------- building a hit ----------
@@ -1501,12 +1600,17 @@
             (eff === 'short' && (shot.type === 'cutpull' || shot.type === 'defend')) ||
             (eff === 'yorker' && (shot.type === 'defend' || shot.type === 'ground')) ||
             ((eff === 'good' || eff === 'full') && ['ground', 'sweep', 'loft', 'defend'].includes(shot.type));
-        if (!okDepth) score -= 1;
-        if (!okShot) score -= 1;
+        const sch = curScheme() && isLocalBatting() ? curScheme() : 'standard';
+        if (sch !== 'arcade') {
+            if (!okDepth) score -= 1;
+            if (!okShot) score -= 1;
+            if (sch === 'pro' && !okDepth) score -= 1;
+        }
+        if (plan.kind === 'bouncer' && fw === 'advance') score -= 1;   // stepping out to a bouncer is asking for trouble
         return clamp(score, 1, 3);
     }
 
-    function buildHit(shot, q, contact, noRand = false) {
+    function buildHit(shot, q, contact, noRand = false, opt = {}) {
         const mist = q === 1;
         let angle = shot.angle;
         if (!noRand) {
@@ -1527,7 +1631,9 @@
                 break;
             default: vi = 20;
         }
-        if (!noRand && mist && shot.type !== 'loft' && shot.type !== 'defend' && Math.random() < 0.4) {
+        const pw = opt.boost || 1;
+        vi *= pw; carry *= pw;
+        if (!noRand && mist && shot.type !== 'loft' && shot.type !== 'defend' && Math.random() < (opt.edgeP || 0.4)) {
             mode = 'air'; edge = true;
             carry = 8 + Math.random() * 14;
             const side = Math.random() < 0.5 ? -1 : 1;
@@ -1620,7 +1726,13 @@
 
         const q = shotQuality(shot, plan, lineErr, bw);
         const cp = contactPointFor(plan);
-        const path = buildHit(shot, q, cp);
+        let boost = 1;
+        if (state.mode === 'ai' && isLocalBatting()) {
+            if (state.batScheme === 'pro' && shot.timing === 'perfect') boost *= 1.12;
+            boost *= 1 + 0.04 * state.form;
+        }
+        const edgeP = plan.kind === 'bouncer' && shot.type !== 'cutpull' ? 0.62 : 0.4;
+        const path = buildHit(shot, q, cp, false, { boost, edgeP });
         const sim = simulateFielding(path, { noOut });
         const out = { ...base, kind: 'sim', contacted: true, sim: { path, ...sim, q } };
 
@@ -1654,6 +1766,13 @@
         if (state.flightAnimId) { cancelAnimationFrame(state.flightAnimId); state.flightAnimId = null; }
         state.ballInFlight = false;
         const outcome = precomputed || resolveBall(delivery, shot);
+
+        if (isLocalBatting()) {
+            if (outcome.isOut) state.form = 0;
+            else if (outcome.contacted && shot.timing === 'perfect') state.form = Math.min(3, state.form + 1);
+            else if (['early', 'late', 'miss'].includes(shot.timing)) state.form = Math.max(0, state.form - 1);
+            updateBadges();
+        }
 
         if (outcome.contacted) {
             if (shot.type === 'defend') SoundFX.batDefend();
@@ -1829,7 +1948,11 @@
             // nearest fielder chases the ball to the rope
             let best = null, bt = Infinity;
             state.field.forEach(f => { const r = reachTime(f, end, 0); if (r < bt) { bt = r; best = f; } });
-            if (best) runFielder(best.id, end, Math.max(0.3, Math.min(bt, tR + 0.6)));
+            if (best) {
+                const tChase = Math.max(0.3, Math.min(bt, tR + 0.6));
+                runFielder(best.id, end, tChase);
+                after(tChase, () => { const el = fielderEl(best.id); if (el) el.classList.add('dive'); });
+            }
             live.finalAt = tR + 0.8;
             live.onEnd = () => applyOutcomeNow(delivery, shot, outcome);
             runLive(live);
@@ -1839,7 +1962,16 @@
         // ---- ball in play: fielding, running, throwing ----
         const P = sim.pick;
         live.segs.push({ t0: 0, t1: P.t, f: (t) => pathPos(path, t) });
-        if (!P.virtual) runFielder(P.f, P, Math.max(0.1, P.t - PH.reaction));
+        if (!P.virtual) {
+            runFielder(P.f, P, Math.max(0.1, P.t - PH.reaction));
+            const fo = state.field.find(f => f.id === P.f);
+            const stretched = fo && dist(fo, P) - PH.fielderSpeed * Math.max(0, P.t - PH.reaction) > 0.2;
+            after(Math.max(0, P.t - 0.12), () => {
+                const el = fielderEl(P.f); if (!el) return;
+                if (stretched || P.fumble) el.classList.add('dive');
+                if (P.fumble) { el.classList.add('fumble'); setStatus('Fumbled!'); }
+            });
+        }
         if (sim.backup && sim.backup.f !== P.f) {
             const bf = state.field.find(f => f.id === sim.backup.f);
             if (bf) runFielder(bf.id, { x: lerp(bf.x, P.x, 0.5), y: lerp(bf.y, P.y, 0.5) }, Math.min(sim.backup.t, P.t));
@@ -1851,7 +1983,27 @@
             const lastThrow = rr.throws[rr.throws.length - 1];
             live.segs.push(holdSeg(P, P.t, rr.throws[0].t0));
             rr.throws.forEach(th => live.segs.push(throwSeg(th.from, th.to, th.t0, th.t1)));
-            live.segs.push(holdSeg(lastThrow.to, lastThrow.t1, rr.tEnd + 1));
+            if (rr.overthrow) {
+                const o = rr.overthrow;
+                live.segs.push(throwSeg(lastThrow.to, o.to, o.t0, o.t1));
+                live.segs.push(holdSeg(o.to, o.t1, rr.tEnd + 1));
+                after(Math.max(0, o.t0 - elapsedSince(live)), () => { setStatus('Wild throw \u2014 OVERTHROW!'); SoundFX.crowdRoar(false); });
+            } else {
+                live.segs.push(holdSeg(lastThrow.to, lastThrow.t1, rr.tEnd + 1));
+            }
+            if (!P.virtual) {
+                after(Math.max(0, rr.throws[0].t0 - elapsedSince(live)), () => {
+                    const el = fielderEl(P.f);
+                    if (el) { el.classList.remove('dive', 'fumble'); el.classList.add('throwing'); }
+                });
+            }
+            if (rr.runOutAt) {
+                const brk = lastThrow.to === PH.bowlerEnd ? document.querySelector('.stumps-top') : $('batterStumps');
+                after(Math.max(0, lastThrow.t1 - elapsedSince(live)), () => {
+                    if (brk) { brk.classList.add('shattered'); setTimeout(() => brk.classList.remove('shattered'), 1100); }
+                    SoundFX.stumpsShatter();
+                });
+            }
 
             const crosses = rr.runOutAt ? rr.runOutAt : rr.completed;
             if (crosses > 0) runBatterAnimation(crosses, rr.tcall + PH.runStart, live);
@@ -1867,8 +2019,9 @@
                 outBatter: rr.outBatter || 'striker',
                 commentary: rr.runOutAt
                     ? `RUN OUT! ${rr.outBatter === 'nonstriker' ? 'The non-striker' : 'The striker'} is short of the crease!`
-                    : completed === 0 ? `Dot ball. ${P.short === 'BOWLER' ? '' : 'Fielded by ' + P.short + '.'}`
-                        : `${completed} run${completed > 1 ? 's' : ''} taken — fielded by ${P.short}.`
+                    : completed === 0 ? `${P.fumble ? 'Fumbled! ' : ''}Dot ball. ${P.short === 'BOWLER' ? '' : 'Fielded by ' + P.short + '.'}`
+                        : rr.overthrow ? `OVERTHROW! The throw missed the stumps — ${completed} runs.`
+                        : `${P.fumble ? 'Fumbled! ' : ''}${completed} run${completed > 1 ? 's' : ''} taken — fielded by ${P.short}.`
             };
             if (outcome.extra === 'noball') { result.runs += 1; result.legal = false; result.freeHitNext = true; }
             if (outcome.extra === 'noball' && result.commentary.indexOf('NO BALL') < 0) result.commentary = 'NO BALL! ' + result.commentary;
@@ -2065,6 +2218,8 @@
         showEl('runningPanel', 'none');
         showEl('runNowBtn', 'none');
 
+        const bc = $('battingControls');
+        if (bc) { bc.classList.remove('scheme-arcade', 'scheme-standard', 'scheme-pro'); bc.classList.add('scheme-' + curScheme()); }
         if (isLocalBatting()) {
             showEl('battingControls', 'flex');
             showEl('bowlingControls', 'none');
@@ -2106,6 +2261,13 @@
         const isSpinBowler = bw && bw.bowlType === 'spin';
         const baseSpeed = bw ? (isSpinBowler ? Math.round(92 + bw.bowlSkill * 0.2) : Math.round(112 + bw.bowlSkill * 0.3)) : 128;
         const angle = pick(['over', 'over', 'wide', 'round']);
+        const batTeam = state[state.battingSide];
+        const ovNow = batTeam ? Math.floor(batTeam.balls / 6) : 0;
+        const death = ovNow >= Math.max(1, state.maxOvers - Math.ceil(state.maxOvers * 0.2));
+        let kind = 'stock';
+        { const r0 = Math.random();
+          if (!isSpinBowler) { if (death && r0 < 0.35) kind = 'yorker'; else if (r0 < 0.09) kind = 'bouncer'; else if (r0 < 0.2) kind = 'slower'; }
+          else if (r0 < 0.12) kind = 'slower'; }
         const variation = isSpinBowler
             ? pick(['legspin', 'offspin', 'legspin', 'offspin', 'seam'])
             : pick(['seam', 'seam', 'inswing', 'outswing', 'legspin', 'offspin']);
@@ -2117,9 +2279,18 @@
                 setFieldPreset('defensive');
             }
             if ((state.aiMemory.footwork.advance || 0) >= 2) aimY = 40;
+            if (!isSpinBowler) {
+                if ((state.aiMemory.shotTypes.loft || 0) >= 2) kind = 'yorker';
+                else if ((state.aiMemory.footwork.advance || 0) >= 2) kind = 'bouncer';
+            }
         }
+        if (kind === 'bouncer' && state.bounceOver === ovNow && state.bounceCount >= 2) kind = 'stock';
+        if (kind === 'yorker') aimY = Math.round(rnd(70, 74));
+        else if (kind === 'bouncer') aimY = Math.round(rnd(37, 41));
 
-        const d = { angle, variation, speed: baseSpeed + Math.floor(Math.random() * 8), aimY };
+        let spd = baseSpeed + Math.floor(Math.random() * 8);
+        if (kind === 'slower') spd = Math.max(80, Math.round(spd * 0.8));
+        const d = { angle, variation, speed: spd, aimY, kind };
         const mv = deliveryMoves(d);
         const startX = angle === 'wide' ? 45 : angle === 'round' ? 55 : 48.5;
         // choose where it should END UP at the stumps, then aim the bounce so that it does
@@ -2161,16 +2332,19 @@
         const cand = ARC[type] || ARC.ground;
         const scored = cand.map(a => {
             const path = buildHit({ type, angle: a }, 3, cp, true);
-            const s = simulateFielding(path, { noOut: true });
+            const s = simulateFielding(path, { noOut: true, noRand: true });
             const score = s.boundary ? 100 + (s.boundary === 6 ? 5 : 0) : (s.pick ? s.pick.t : 0);
             return { a, score: score + Math.random() * 6 };
         }).sort((x, y) => y.score - x.score);
         const angle = scored[Math.floor(Math.random() * Math.min(3, scored.length))].a;
 
         const diff = state.difficulty;
-        const P = diff === 'hard' ? { perfect: 0.40, good: 0.38, early: 0.07, late: 0.07 }
+        let P = diff === 'hard' ? { perfect: 0.40, good: 0.38, early: 0.07, late: 0.07 }
             : diff === 'easy' ? { perfect: 0.10, good: 0.30, early: 0.20, late: 0.20 }
             : { perfect: 0.25, good: 0.40, early: 0.11, late: 0.11 };
+        if (plan.kind === 'slower') {     // a well-disguised slower ball draws the early shot
+            P = { perfect: Math.max(0.03, P.perfect - 0.12), good: Math.max(0.15, P.good - 0.04), early: P.early + 0.14, late: P.late };
+        }
         const r = Math.random();
         const timing = r < P.perfect ? 'perfect' : r < P.perfect + P.good ? 'good'
             : r < P.perfect + P.good + P.early ? 'early'
@@ -2420,6 +2594,24 @@
     bindGroup('footworkGroup');
     bindGroup('shotTypeGroup');
     bindGroup('bowlAngleGroup');
+    bindGroup('schemeSelect', d => {
+        state.batScheme = d.scheme;
+        const h = $('schemeHint'); if (h) h.textContent = SCHEMES[d.scheme].hint;
+    });
+    bindGroup('bowlKindGroup', d => {
+        const k = d.val;
+        if (k === 'yorker') state.aimY = 72;
+        else if (k === 'bouncer') state.aimY = 40;
+        else if (state.aimY >= 69 || state.aimY < 43) state.aimY = 56;
+        updatePitchReticle();
+        const hints = {
+            stock: 'Stock ball — your chosen length',
+            yorker: 'Yorker — full and at the toes; miss-timed it becomes a full toss',
+            bouncer: 'Bouncer — short and fast; max 2 an over, a third is a no-ball',
+            slower: 'Slower ball — same action, ~22% slower; draws the early shot'
+        };
+        setText('bowlHint', hints[k] || '');
+    });
     bindGroup('bowlVarGroup', d => {
         const hints = {
             seam: 'Seam — controlled bounce & seam movement',
@@ -2438,19 +2630,106 @@
         updateHud();
     });
 
+    // ---------- release meter ----------
+    function runUpTotalMs(d) { return (bowlerRunProfile(d).ms + 220) * (state.timeScale || 1); }
+    function meterGrade(m) {
+        if (m.pressed === null) return 'poor';
+        if (m.pressed >= m.pStart) return 'perfect';
+        if (m.pressed >= m.gStart) return 'good';
+        return 'poor';
+    }
+    function showMeterResult(grade) {
+        const r = $('rmResult'); if (!r) return;
+        r.className = 'rm-result ' + grade;
+        r.textContent = grade === 'perfect' ? 'PERFECT RELEASE' : grade === 'good' ? 'GOOD RELEASE' : 'POOR RELEASE';
+    }
+    function startReleaseMeter(d) {
+        const box = $('releaseMeter'); if (!box) return;
+        stopMeter(true);
+        const total = runUpTotalMs(d);
+        const pStart = 0.93 - 0.015 * state.rhythm, gStart = 0.80 - 0.02 * state.rhythm;
+        const m = { t0: performance.now(), total, pressed: null, active: true, raf: null, pStart, gStart };
+        state.meter = m;
+        const zg = box.querySelector('.rm-zone.good'), zp = box.querySelector('.rm-zone.perfect');
+        zg.style.left = `${gStart * 100}%`; zg.style.width = `${(1 - gStart) * 100}%`;
+        zp.style.left = `${pStart * 100}%`; zp.style.width = `${(1 - pStart) * 100}%`;
+        const cur = $('rmCursor');
+        const r = $('rmResult'); if (r) { r.className = 'rm-result'; r.textContent = ''; }
+        box.style.display = 'block';
+        const btn = $('deliverBallBtn');
+        if (btn) { btn.disabled = false; btn.textContent = 'RELEASE (SPACE)'; }
+        const loop = (now) => {
+            if (!m.active) return;
+            const u = clamp((now - m.t0) / m.total, 0, 1);
+            if (cur) cur.style.left = `calc(${(u * 100).toFixed(2)}% - 2px)`;
+            m.raf = requestAnimationFrame(loop);
+        };
+        m.raf = requestAnimationFrame(loop);
+    }
+    function stopMeter(hideNow) {
+        const m = state.meter;
+        if (m) { m.active = false; if (m.raf) cancelAnimationFrame(m.raf); m.raf = null; }
+        const btn = $('deliverBallBtn');
+        if (btn && btn.textContent !== 'BOWL') btn.textContent = 'BOWL';
+        if (hideNow) showEl('releaseMeter', 'none');
+    }
+    function pressRelease() {
+        const m = state.meter;
+        if (!m || !m.active || m.pressed !== null) return;
+        m.pressed = clamp((performance.now() - m.t0) / m.total, 0, 1);
+        showMeterResult(meterGrade(m));
+        SoundFX.click();
+        setDisabled('deliverBallBtn', true);
+    }
+    // called at the moment of release: accuracy decides where the ball really pitches
+    function applyRelease(d) {
+        const m = state.meter;
+        const grade = m ? meterGrade(m) : 'good';
+        const sgn = () => (Math.random() < 0.5 ? -1 : 1);
+        if (grade === 'perfect') {
+            state.rhythm = Math.min(3, state.rhythm + 1);
+        } else if (grade === 'good') {
+            d.aimX += sgn() * rnd(0, 1.6);
+            d.aimY += sgn() * rnd(0, 2.5);
+        } else {
+            state.rhythm = 0;
+            d.aimX += sgn() * rnd(2.5, 6);
+            d.aimY += d.kind === 'yorker' ? -rnd(8, 14) : d.kind === 'bouncer' ? rnd(6, 10) : sgn() * rnd(4, 9);
+        }
+        d.aimX = clamp(d.aimX, 36, 64);
+        d.aimY = clamp(d.aimY, 36, 75);
+        d.release = grade;
+        showMeterResult(grade);
+        stopMeter(false);
+        setTimeout(() => { if (!state.meter || !state.meter.active) showEl('releaseMeter', 'none'); }, 1100);
+        updateBadges();
+    }
+
     on('deliverBallBtn', 'click', () => {
+        if (state.meter && state.meter.active) { pressRelease(); return; }
         if (isLocalBatting() || state.ballInFlight || state.busy) return;
         SoundFX.click();
         $('deliverBallBtn').disabled = true;
         const v = getActiveVal('bowlVarGroup');
+        const kind = getActiveVal('bowlKindGroup') || 'stock';
+        let speed = Number($('bowlSpeedSlider').value);
+        let aimY = state.aimY;
+        if (kind === 'yorker') aimY = Math.max(aimY, 70);
+        if (kind === 'bouncer') aimY = Math.min(aimY, 41);
+        if (kind === 'slower') speed = Math.max(80, Math.round(speed * 0.78));
+        state.aimY = aimY; updatePitchReticle();
         const delivery = {
             angle: getActiveVal('bowlAngleGroup'),
             variation: v === 'spin' ? 'offspin' : v,
             aimX: state.aimX,
-            aimY: state.aimY,
-            speed: Number($('bowlSpeedSlider').value)
+            aimY,
+            speed,
+            kind,
+            rhythm: state.mode === 'ai' ? state.rhythm : 0,
+            meter: state.mode === 'ai'
         };
         finalizeDelivery(delivery);
+        if (kind === 'bouncer') setText('bowlHint', `Bouncers this over: ${Math.min(state.bounceCount, 2)}/2` + (state.bounceCount > 2 ? ' — NO BALL!' : ''));
         if (state.mode === 'ai') {
             launchBallFlight(delivery, generateAIShot(delivery));
         } else {
@@ -2540,6 +2819,12 @@
         // after the shot: 1-3 call runs, 0 stays
         if (state.decide && ['0', '1', '2', '3'].includes(e.key)) { state.decide(Number(e.key)); return; }
         if (state.decide && k === 'r') { callRun(); return; }
+
+        if (!isLocalBatting() && e.code === 'Space' && state.meter && state.meter.active) {
+            e.preventDefault();
+            pressRelease();
+            return;
+        }
 
         if (isLocalBatting()) {
             if (k === 'a') selectButtonByVal('batterGuardGroup', getActiveVal('batterGuardGroup') === 'leg' ? 'middle' : 'off');
