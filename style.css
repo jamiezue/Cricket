@@ -261,7 +261,7 @@ html, body {
     top: 21vh;
     left: 50%;
     z-index: 7;
-    transform: translate(-50%, 0) translateX(var(--bowler-x, 0px));
+    transform: translate(-50%, 0) translateX(var(--bowler-x, 0px)) translateX(var(--run-x, 0vw)) scale(var(--bs, 1));
     transition: transform 0.25s ease;
     transform-origin: center bottom;
 }
@@ -282,8 +282,10 @@ html, body {
 .bowler-figure .l2 { right: 2px; }
 .bowler-figure .p-shadow { width: 34px; }
 
-.bowler-figure.running .l1 { animation: voxelStride 0.26s steps(2) infinite alternate; }
-.bowler-figure.running .l2 { animation: voxelStride 0.26s steps(2) infinite alternate-reverse; }
+.bowler-figure.running .l1 { animation: voxelStride var(--stride, 0.3s) steps(2) infinite alternate; }
+.bowler-figure.running .l2 { animation: voxelStride var(--stride, 0.3s) steps(2) infinite alternate-reverse; }
+.bowler-figure.running .arm-other { animation: armPump var(--stride, 0.3s) steps(2) infinite alternate; }
+@keyframes armPump { from { transform: rotate(50deg); } to { transform: rotate(-30deg); } }
 .bowler-figure.delivering .arm-bowl { animation: voxelBowl 0.45s steps(3) forwards; }
 @keyframes voxelStride { from { transform: rotate(28deg); } to { transform: rotate(-28deg); } }
 @keyframes voxelBowl { 0% { transform: rotate(-160deg); } 50% { transform: rotate(25deg); } 100% { transform: rotate(170deg); } }
@@ -430,7 +432,7 @@ html, body {
 /* =========================================
    CONSISTENT FULL-PITCH VIEW (NO ZOOM)
    ========================================= */
-.ground-container.pov-bowler .bowler-end { top: auto; bottom: 16vh; transform: translate(-50%, 0) translateX(var(--bowler-x, 0px)) scale(1.25); transform-origin: bottom center; }
+.ground-container.pov-bowler .bowler-end { top: auto; bottom: 16vh; transform: translate(-50%, 0) translateX(var(--bowler-x, 0px)) translateX(var(--run-x, 0vw)) scale(var(--bs, 1.25)); transform-origin: bottom center; }
 .ground-container.pov-bowler .batsman-end { bottom: auto; top: 21vh; }
 .ground-container.pov-bowler .non-striker { top: auto; bottom: 20vh; left: 43%; }
 .ground-container.pov-bowler .non-striker .runner-figure { transform: scale(1.15); transform-origin: bottom center; }
@@ -695,3 +697,130 @@ html, body {
     .dock-panel { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
     .timing-dock { width: 100%; }
 }
+
+/* =========================================
+   EXCITEMENT: effects layer
+   ========================================= */
+#fxCanvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 36; }
+#fxFlash { position: fixed; inset: 0; pointer-events: none; opacity: 0; z-index: 37; }
+
+.ball-trail {
+    position: absolute; width: 9px; height: 9px; border-radius: 50%;
+    background: radial-gradient(circle, #fff 0%, #fecaca 45%, rgba(239, 68, 68, 0) 75%);
+    transform: translate(-50%, -50%); opacity: 0; pointer-events: none; z-index: 11;
+}
+
+.speed-gun {
+    position: fixed; left: 16px; top: 70px; z-index: 31; pointer-events: none; opacity: 0;
+    background: var(--glass); backdrop-filter: blur(10px);
+    border: 1px solid var(--glass-border); border-left: 3px solid var(--gold);
+    border-radius: 12px; padding: 6px 14px 7px; font-size: 0.8rem; color: var(--muted);
+}
+.speed-gun small { display: block; font-size: 0.6rem; font-weight: 800; letter-spacing: 1.2px; }
+.speed-gun b { font-size: 1.6rem; color: var(--gold); font-variant-numeric: tabular-nums; }
+
+.pop-text {
+    position: fixed; z-index: 38; pointer-events: none; white-space: nowrap;
+    font-weight: 900; font-size: 1.15rem; letter-spacing: 2px;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9); opacity: 0;
+}
+.pop-text.gold { color: #facc15; font-size: 1.45rem; text-shadow: 0 0 14px rgba(250, 204, 21, 0.9), 0 2px 8px #000; }
+.pop-text.green { color: #4ade80; }
+.pop-text.red { color: #fca5a5; }
+
+/* banner pops in with punch */
+.banner-big.pop { animation: bannerPop 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+@keyframes bannerPop {
+    0% { transform: scale(0.2) rotate(-6deg); opacity: 0; }
+    60% { transform: scale(1.25) rotate(2deg); opacity: 1; }
+    100% { transform: scale(1) rotate(0); opacity: 1; }
+}
+.banner-big.b-six { font-size: 4.4rem; color: #fff; text-shadow: 0 0 18px #ef4444, 0 0 44px #f97316, 0 4px 18px rgba(0, 0, 0, 0.85); }
+.banner-big.b-four { font-size: 3.6rem; color: #bfdbfe; text-shadow: 0 0 18px #3b82f6, 0 4px 18px rgba(0, 0, 0, 0.85); }
+.banner-big.b-out { color: #fecaca; text-shadow: 0 0 20px #ef4444, 0 4px 18px rgba(0, 0, 0, 0.85); animation: bannerPop 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) both, bannerJolt 0.4s 0.6s ease-in-out 2; }
+.banner-big.b-milestone { font-size: 3.6rem; color: #fde047; text-shadow: 0 0 22px #f59e0b, 0 4px 18px rgba(0, 0, 0, 0.85); }
+@keyframes bannerJolt { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-7px); } 75% { transform: translateX(7px); } }
+
+/* crowd surge + floodlight pulse */
+.sky-horizon.cheer .stadium-tier { animation: crowdSurge 0.5s ease-in-out 4; }
+.sky-horizon.cheer .floodlight { animation: floodPulse 0.25s ease-in-out 8; }
+@keyframes crowdSurge {
+    0%, 100% { filter: brightness(1); transform: translateY(0); }
+    50% { filter: brightness(1.7) saturate(1.4); transform: translateY(-5px); }
+}
+@keyframes floodPulse { 50% { box-shadow: 0 0 60px 26px rgba(254, 243, 199, 0.95); } }
+
+.boundary-rope.flash { animation: ropeFlash 0.9s ease-out; }
+@keyframes ropeFlash {
+    0% { border-color: #facc15; box-shadow: 0 0 26px 6px rgba(250, 204, 21, 0.85), inset 0 0 26px rgba(250, 204, 21, 0.6); }
+    100% { border-color: rgba(255, 255, 255, 0.65); box-shadow: none; }
+}
+
+/* celebrations */
+.fielder.celebrate { animation: fielderHop 0.45s ease-in-out 4; }
+@keyframes fielderHop {
+    0%, 100% { transform: translate(-50%, -50%); }
+    50% { transform: translate(-50%, -50%) translateY(-14px) scale(1.12); }
+}
+.batter-figure.cheer { animation: cheerHop 0.4s ease-in-out 4; }
+.bowler-figure.cheer { animation: cheerHop 0.38s ease-in-out 4; }
+.bowler-figure.cheer .p-arm { animation: cheerArms 0.19s steps(2) infinite alternate; }
+@keyframes cheerHop { 50% { transform: translateY(-11px); } }
+@keyframes cheerArms { from { transform: rotate(168deg); } to { transform: rotate(192deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+    .sky-horizon.cheer .stadium-tier, .sky-horizon.cheer .floodlight, .fielder.celebrate { animation: none; }
+}
+
+/* =========================================
+   SCHEMES, DELIVERY KINDS, RELEASE METER
+   ========================================= */
+.scheme-hint { display: block; margin-top: 6px; font-size: 0.72rem; color: #cbd5e1; text-align: center; min-height: 1.1em; }
+.alert-tag.form { background: rgba(34, 197, 94, 0.22); color: #4ade80; }
+.alert-tag.form.hot { background: #f97316; color: #fff; animation: pulseRing 0.9s infinite; }
+.alert-tag.rhythm { background: rgba(59, 130, 246, 0.25); color: #93c5fd; }
+.alert-tag.rhythm.hot { background: #3b82f6; color: #fff; animation: pulseRing 0.9s infinite; }
+
+/* Pro: the sweet-spot colours are hidden, only the cursor shows */
+#battingControls.scheme-pro .t-seg { background: rgba(255,255,255,0.14); }
+#battingControls.scheme-arcade .t-seg.sweet { box-shadow: 0 0 10px #22c55e; }
+
+.release-meter {
+    position: fixed; left: 50%; bottom: 168px; transform: translateX(-50%);
+    z-index: 32; width: min(420px, 80vw); padding: 8px 14px 10px;
+    background: var(--glass); backdrop-filter: blur(12px);
+    border: 1px solid var(--glass-border); border-radius: 14px;
+    text-align: center; pointer-events: none;
+}
+.rm-label { font-size: 0.66rem; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
+.rm-label kbd { background: rgba(255,255,255,0.14); border-radius: 4px; padding: 0 5px; font-size: 0.64rem; }
+.rm-track { position: relative; height: 14px; margin: 6px 0 4px; border-radius: 999px; background: rgba(239, 68, 68, 0.55); overflow: hidden; }
+.rm-zone { position: absolute; top: 0; bottom: 0; }
+.rm-zone.good { background: #facc15; }
+.rm-zone.perfect { background: #22c55e; }
+.rm-cursor { position: absolute; top: -2px; bottom: -2px; width: 4px; left: 0; background: #fff; box-shadow: 0 0 6px #000; }
+.rm-result { display: block; min-height: 1.2em; font-size: 0.9rem; font-weight: 900; letter-spacing: 1.5px; }
+.rm-result.perfect { color: #4ade80; }
+.rm-result.good { color: #fde047; }
+.rm-result.poor { color: #fca5a5; }
+
+/* fielding: dives, throws */
+.fielder.dive { transform: translate(-50%, -50%) rotate(76deg) scale(1.08); z-index: 21; }
+.fielder.dive .fielder-body { background: #f97316; }
+.fielder.dive .fielder-label { transform: translateX(-50%) rotate(-76deg); }
+.fielder.throwing::after {
+    content: ''; position: absolute; left: 19px; top: 11px; width: 5px; height: 13px;
+    background: #e2a776; border: 1px solid rgba(0,0,0,0.4); border-radius: 2px;
+    transform-origin: 50% 10%; animation: throwArm 0.34s ease-out both;
+}
+@keyframes throwArm {
+    0% { transform: rotate(-150deg); }
+    60% { transform: rotate(40deg); }
+    100% { transform: rotate(0deg); }
+}
+.fielder.fumble .fielder-body { background: #94a3b8; }
+.fielder.stopping { transform: translate(-50%, -50%) scale(1.1); }
+.stumps.hit span { background: #fecaca; }
+.stumps.hit .bail { transform: translateY(-26px) rotate(110deg); opacity: 0; transition: 0.25s; }
+
+.speed-gun small em { font-style: normal; color: #fca5a5; }
