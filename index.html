@@ -43,6 +43,16 @@
                 </div>
             </div>
 
+            <div class="setup-col" style="margin-bottom: 16px;">
+                <label>BATTING CONTROLS</label>
+                <div class="seg-group" id="schemeSelect">
+                    <button type="button" class="seg-btn" data-scheme="arcade">Arcade</button>
+                    <button type="button" class="seg-btn active" data-scheme="standard">Standard</button>
+                    <button type="button" class="seg-btn" data-scheme="pro">Pro</button>
+                </div>
+                <small class="scheme-hint" id="schemeHint">Standard — balanced timing windows, you choose footwork &amp; shot.</small>
+            </div>
+
             <div class="conditions-strip" id="conditionsStrip">
                 <span id="condVenue">🏟️ R. Premadasa Stadium</span>
                 <span id="condWeather">☀️ Sunny 30°C</span>
@@ -86,6 +96,8 @@
                 <span class="alert-tag freehit" id="freeHitBadge" style="display:none;">FREE HIT</span>
                 <span class="alert-tag pp" id="powerplayBadge" style="display:none;">P1</span>
                 <span class="alert-tag pp" id="povBadge" style="display:none;">BOWLER END</span>
+                <span class="alert-tag form" id="formBadge" style="display:none;" title="Batting form: chain good timings to build it">FORM</span>
+                <span class="alert-tag rhythm" id="rhythmBadge" style="display:none;" title="Bowling rhythm: chain good releases to build it">RHYTHM</span>
             </div>
 
             <div class="batter-bowler-pill">
@@ -298,6 +310,16 @@
                 </div>
 
                 <div class="dock-group">
+                    <span class="dock-label">DELIVERY</span>
+                    <div class="mini-pills" id="bowlKindGroup">
+                        <button type="button" class="m-pill active" data-val="stock">Stock</button>
+                        <button type="button" class="m-pill" data-val="yorker">Yorker</button>
+                        <button type="button" class="m-pill" data-val="bouncer">Bouncer</button>
+                        <button type="button" class="m-pill" data-val="slower">Slower Ball</button>
+                    </div>
+                </div>
+
+                <div class="dock-group">
                     <span class="dock-label">PACE: <b id="paceVal">135</b> KM/H • <b id="lengthLabel">GOOD LENGTH</b></span>
                     <input type="range" id="bowlSpeedSlider" min="85" max="155" value="135" class="sleek-slider" aria-label="Bowling pace in kilometres per hour">
                     <span class="hint-micro" id="bowlHint">Click/drag pitch spot to aim • Drag fielders to set field</span>
@@ -348,6 +370,20 @@
             <button type="button" id="restartBtn" class="primary-cta">PLAY AGAIN</button>
         </div>
     </div>
+
+    <div class="release-meter" id="releaseMeter" style="display:none;" aria-hidden="true">
+                    <span class="rm-label">RELEASE <kbd>SPACE</kbd></span>
+                    <div class="rm-track">
+                        <div class="rm-zone good"></div>
+                        <div class="rm-zone perfect"></div>
+                        <div class="rm-cursor" id="rmCursor"></div>
+                    </div>
+                    <span class="rm-result" id="rmResult"></span>
+                </div>
+
+    <canvas id="fxCanvas"></canvas>
+    <div id="fxFlash"></div>
+    <div id="speedGun" class="speed-gun"></div>
 
     <script src="game.js"></script>
 </body>
