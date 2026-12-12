@@ -150,6 +150,8 @@
         shotAngle: 0,
         deliveryId: 0,
         runUpTimers: [],
+        runUpRaf: null,
+        trail: [],
         phaseTimers: [],
         replayFrames: [],
         recording: false,
@@ -248,6 +250,7 @@
             cancelAnimationFrame(state.pathAnimId);
             state.pathAnimId = null;
         }
+        clearTrail();
         const ball = $('ball'), shadow = $('ballShadow');
         if (ball) {
             ball.style.opacity = '0';
@@ -260,6 +263,7 @@
     }
 
     function clearPendingTimers() {
+        if (state.runUpRaf) { cancelAnimationFrame(state.runUpRaf); state.runUpRaf = null; }
         state.runUpTimers.forEach(clearTimeout);
         state.runUpTimers = [];
         state.phaseTimers.forEach(clearTimeout);
@@ -676,10 +680,20 @@
     function showBanner(bigText, subText, duration = 2000) {
         const big = $('bannerBig');
         const sub = $('ballResult');
-        if (big) big.textContent = bigText;
+        if (big) {
+            big.textContent = bigText;
+            big.className = 'banner-big';
+            if (bigText) {
+                const k = /SIX/.test(bigText) ? 'six' : /FOUR/.test(bigText) ? 'four'
+                    : /FIFTY|CENTURY|HUNDRED/.test(bigText) ? 'milestone'
+                    : /OUT|LBW|CAUGHT|BOWLED|STUMP/.test(bigText) ? 'out' : 'plain';
+                void big.offsetWidth;
+                big.classList.add('pop', 'b-' + k);
+            }
+        }
         if (sub) sub.textContent = subText;
         if (bigText) {
-            setTimeout(() => { if (big && big.textContent === bigText) big.textContent = ''; }, duration);
+            setTimeout(() => { if (big && big.textContent === bigText) { big.textContent = ''; big.className = 'banner-big'; } }, duration);
         }
     }
 
@@ -692,44 +706,341 @@
         setTimeout(() => { if (u) u.classList.remove('signal-' + kind); }, 1800);
     }
 
+    // ---------- bowler run-up (real proportions: ball ~7x faster than the bowler) ----------
+    function bowlerRunProfile(d) {
+        const spd = (d && d.speed) || 130;
+        const spin = (d && (d.variation === 'legspin' || d.variation === 'offspin')) || spd < 105;
+        if (spin) return { ms: 1500, strideFast: 0.30, strideSlow: 0.42, leap: 5 };
+        if (spd >= 138) return { ms: 3000, strideFast: 0.19, strideSlow: 0.36, leap: 12 };
+        return { ms: 2300, strideFast: 0.22, strideSlow: 0.38, leap: 9 };
+    }
+
+    function resetBowlerVisual() {
+        if (state.runUpRaf) { cancelAnimationFrame(state.runUpRaf); state.runUpRaf = null; }
+        const fig = $('bowlerFigure'), end = $('bowlerEnd');
+        if (fig) { fig.classList.remove('running', 'delivering', 'cheer'); fig.style.transform = ''; fig.style.removeProperty('--stride'); }
+        if (end) {
+            end.style.transition = '';
+            end.style.opacity = '';
+            end.style.top = ''; end.style.bottom = '';
+            end.style.setProperty('--run-x', '0vw');
+            end.style.setProperty('--bs', state.povBowler ? '1.25' : '1');
+        }
+    }
+
     function playBowlerRunUp(onRelease) {
         const fig = $('bowlerFigure');
         const end = $('bowlerEnd');
         const myId = state.deliveryId;
-        const tracked = (fn, ms) => {
-            const id = setTimeout(() => { if (myId === state.deliveryId) fn(); }, ms);
-            state.runUpTimers.push(id);
+        const d = state.activeDelivery || {};
+        const ts = state.timeScale || 1;
+        const prof = bowlerRunProfile(d);
+        const runMs = prof.ms * ts;
+        const gatherMs = 140 * ts;       // load-up leap before the arm comes over
+        const releaseMs = 220 * ts;      // arm-over to release
+        const pov = !!state.povBowler;
+        const side = d.angle === 'round' ? 1 : -1;     // which side he runs in from
+        const S = pov ? { y: 5, x: 0, sc: 1.9 } : { y: 17.5, x: 21 * side, sc: 0.55 };
+        const E = pov ? { y: 16, x: 0, sc: 1.25 } : { y: 21, x: 0, sc: 1 };
+        const prop = pov ? 'bottom' : 'top';
+
+        resetBowlerVisual();
+        if (fig) { fig.classList.remove('delivering'); fig.classList.add('running'); }
+        if (end) {
+            end.style.transition = 'none';
+            end.style[prop] = `${S.y}vh`;
+            end.style.setProperty('--run-x', `${S.x}vw`);
+            end.style.setProperty('--bs', S.sc);
+            end.style.opacity = pov ? '1' : '0';
+        }
+        setStatus(isLocalBatting() ? 'Bowler running in…' : 'Run-up…');
+
+        const t0 = performance.now();
+        let phase = 'run', lastStride = 0, released = false, tRel = 0;
+        const ease = (u) => u * (0.35 + 0.65 * u);      // accelerating run, like a real bowler
+
+        const frame = (now) => {
+            if (myId !== state.deliveryId) { state.runUpRaf = null; return; }
+            const el = now - t0;
+            if (phase === 'run') {
+                const u = clamp(el / runMs, 0, 1);
+                const e = ease(u);
+                if (end) {
+                    end.style[prop] = `${lerp(S.y, E.y, e).toFixed(2)}vh`;
+                    end.style.setProperty('--run-x', `${(S.x * Math.pow(1 - e, 1.6)).toFixed(2)}vw`);
+                    end.style.setProperty('--bs', lerp(S.sc, E.sc, e).toFixed(3));
+                    if (!pov) end.style.opacity = String(clamp(u / 0.12, 0, 1));
+                }
+                if (fig && now - lastStride > 120) {
+                    lastStride = now;
+                    fig.style.setProperty('--stride', `${lerp(prof.strideSlow, prof.strideFast, u).toFixed(3)}s`);
+                }
+                // load-up leap in the last strides
+                const gl = clamp((el - (runMs - gatherMs)) / gatherMs, 0, 1);
+                if (fig) fig.style.transform = gl > 0 ? `translateY(${(-prof.leap * Math.sin(gl * Math.PI * 0.5)).toFixed(1)}px)` : '';
+                if (el >= runMs) {
+                    phase = 'deliver';
+                    if (fig) { fig.classList.remove('running'); fig.classList.add('delivering'); }
+                    SoundFX.bowlWhoosh();
+                }
+            } else if (phase === 'deliver') {
+                const v = clamp((el - runMs) / releaseMs, 0, 1);
+                if (fig) fig.style.transform = `translateY(${(-prof.leap * Math.cos(v * Math.PI * 0.5)).toFixed(1)}px)`;
+                if (v >= 1) {
+                    phase = 'follow';
+                    tRel = now;
+                    if (fig) fig.style.transform = '';
+                    onRelease();
+                }
+            } else {
+                // follow-through: carries on and drifts off the pitch
+                const f = clamp((now - tRel) / 900, 0, 1);
+                const o = 1 - Math.pow(1 - f, 2);
+                if (end) {
+                    end.style[prop] = `${(E.y + (pov ? 5 : 5) * o).toFixed(2)}vh`;
+                    end.style.setProperty('--run-x', `${(-side * 9 * o).toFixed(2)}vw`);
+                }
+                if (f >= 0.5 && fig) fig.classList.remove('delivering');
+                if (f >= 1) { state.runUpRaf = null; return; }
+            }
+            state.runUpRaf = requestAnimationFrame(frame);
+        };
+        state.runUpRaf = requestAnimationFrame(frame);
+    }
+
+    // ==========================================
+    // EXCITEMENT FX (particles, shake, flashes, celebrations)
+    // ==========================================
+    const FX = (() => {
+        const reduce = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let cv = null, ctx = null, parts = [], raf = null, last = 0;
+        const rnd = (a, b) => a + Math.random() * (b - a);
+
+        function ensure() {
+            if (cv) return true;
+            cv = document.getElementById('fxCanvas');
+            if (!cv) return false;
+            ctx = cv.getContext('2d');
+            resize();
+            window.addEventListener('resize', resize);
+            return true;
+        }
+        function resize() {
+            if (!cv) return;
+            const d = Math.min(2, window.devicePixelRatio || 1);
+            cv.width = Math.floor(window.innerWidth * d);
+            cv.height = Math.floor(window.innerHeight * d);
+            ctx.setTransform(d, 0, 0, d, 0, 0);
+        }
+        function loop(t) {
+            const dt = Math.min(0.05, (t - last) / 1000 || 0.016);
+            last = t;
+            ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+            parts = parts.filter(p => p.life > 0);
+            for (const p of parts) {
+                p.life -= dt;
+                p.vy += p.g * dt;
+                p.vx *= (1 - p.drag * dt); p.vy *= (1 - p.drag * dt * 0.5);
+                p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+                const a = clamp(p.life / p.max, 0, 1);
+                ctx.globalAlpha = p.fade ? a : Math.min(1, a * 3);
+                ctx.fillStyle = p.color;
+                if (p.shape === 'rect') {
+                    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+                    ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+                    ctx.restore();
+                } else {
+                    const r = p.shape === 'puff' ? p.size * (1.6 - a * 0.6) : p.size;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+                }
+            }
+            ctx.globalAlpha = 1;
+            if (parts.length) raf = requestAnimationFrame(loop);
+            else { raf = null; ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); }
+        }
+        function add(p) {
+            if (!ensure()) return;
+            parts.push(Object.assign({ vx: 0, vy: 0, g: 0, drag: 0, life: 1, max: 1, size: 3, color: '#fff', rot: 0, vr: 0, shape: 'dot', fade: true }, p, { max: p.life || 1 }));
+            if (!raf) { last = performance.now(); raf = requestAnimationFrame(loop); }
+        }
+        const ballXY = () => {
+            const b = $('ball'); if (!b) return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+            const r = b.getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        };
+        const elXY = (id, fy = 0.5) => {
+            const e = $(id); if (!e) return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+            const r = e.getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height * fy };
         };
 
-        if (end) {
-            const prop = state.povBowler ? 'bottom' : 'top';
-            const other = state.povBowler ? 'top' : 'bottom';
-            const startAt = state.povBowler ? '25vh' : '14vh';
-            const endAt = state.povBowler ? '16vh' : '21vh';
-            end.style.transition = 'none';
-            end.style[prop] = startAt;
-            end.style[other] = 'auto';
-            void end.offsetWidth;
-            end.style.transition = 'transform 0.25s ease, top 0.85s linear, bottom 0.85s linear';
-            end.style[prop] = endAt;
-        }
-        if (fig) {
-            fig.classList.remove('delivering');
-            fig.classList.add('running');
-        }
-        setStatus('Bowler running in...');
-
-        tracked(() => {
-            if (fig) {
-                fig.classList.remove('running');
-                fig.classList.add('delivering');
+        function sparks(x, y, n, colors) {
+            if (reduce()) n = Math.ceil(n / 3);
+            for (let i = 0; i < n; i++) {
+                const a = Math.random() * Math.PI * 2, sp = rnd(90, 360);
+                add({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60, g: 520, drag: 1.2, life: rnd(0.25, 0.6), size: rnd(1.5, 3.2), color: colors[i % colors.length] });
             }
-            SoundFX.bowlWhoosh();
-            tracked(() => {
-                if (fig) fig.classList.remove('delivering');
-                onRelease();
-            }, 220);
-        }, 850);
+        }
+        function dust(x, y) {
+            for (let i = 0; i < 7; i++) {
+                add({ x: x + rnd(-6, 6), y, vx: rnd(-50, 50), vy: rnd(-70, -15), g: 40, drag: 2, life: rnd(0.35, 0.7), size: rnd(2.5, 5), color: 'rgba(214,190,150,0.75)', shape: 'puff' });
+            }
+        }
+        function confetti(n) {
+            if (reduce()) n = Math.ceil(n / 4);
+            const cols = ['#facc15', '#22c55e', '#3b82f6', '#ef4444', '#f8fafc', '#a855f7'];
+            for (let i = 0; i < n; i++) {
+                add({
+                    x: rnd(0, window.innerWidth), y: rnd(-80, -5), vx: rnd(-60, 60), vy: rnd(120, 340), g: 160, drag: 0.6,
+                    life: rnd(1.8, 3.2), size: rnd(6, 11), color: cols[i % cols.length], shape: 'rect', rot: Math.random() * 6, vr: rnd(-8, 8), fade: false
+                });
+            }
+        }
+        function chips(x, y) {   // splintered stumps
+            for (let i = 0; i < 26; i++) {
+                add({ x: x + rnd(-14, 14), y: y + rnd(-10, 6), vx: rnd(-240, 240), vy: rnd(-380, -80), g: 900, drag: 0.5, life: rnd(0.6, 1.1), size: rnd(4, 8), color: i % 3 ? '#eab308' : '#fef3c7', shape: 'rect', rot: Math.random() * 6, vr: rnd(-14, 14), fade: false });
+            }
+            dust(x, y + 10);
+        }
+
+        function shake(power) {
+            if (reduce()) return;
+            const el = $('pitch'); if (!el || !el.animate) return;
+            const f = [];
+            const N = 9;
+            for (let i = 0; i <= N; i++) {
+                const k = (1 - i / N) * power * 9;
+                f.push({ transform: i === N ? 'translate(0,0)' : `translate(${rnd(-k, k).toFixed(1)}px, ${rnd(-k, k).toFixed(1)}px)` });
+            }
+            el.animate(f, { duration: 120 + power * 360, easing: 'ease-out' });
+        }
+        function flash(color, ms = 450) {
+            const el = $('fxFlash'); if (!el || !el.animate) return;
+            el.style.background = color;
+            el.animate([{ opacity: 0.55 }, { opacity: 0 }], { duration: ms, easing: 'ease-out' });
+        }
+        function cheerCrowd(ms = 1900) {
+            const sky = $('stadiumSky'); if (!sky) return;
+            sky.classList.add('cheer');
+            setTimeout(() => sky.classList.remove('cheer'), ms);
+        }
+        function ropeFlash() {
+            const r = document.querySelector('.boundary-rope'); if (!r) return;
+            r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
+            setTimeout(() => r.classList.remove('flash'), 900);
+        }
+        function popText(text, cls, pos) {
+            const el = document.createElement('div');
+            el.className = 'pop-text ' + (cls || '');
+            el.textContent = text;
+            el.style.left = pos.x + 'px'; el.style.top = pos.y + 'px';
+            document.body.appendChild(el);
+            if (el.animate) {
+                const an = el.animate([
+                    { transform: 'translate(-50%, 0) scale(0.5)', opacity: 0 },
+                    { transform: 'translate(-50%, -18px) scale(1.2)', opacity: 1, offset: 0.25 },
+                    { transform: 'translate(-50%, -58px) scale(1)', opacity: 0 }
+                ], { duration: 950, easing: 'ease-out' });
+                an.onfinish = () => el.remove();
+            } else setTimeout(() => el.remove(), 900);
+        }
+        function hop(el, cls, ms) {
+            if (!el) return;
+            el.classList.add(cls);
+            setTimeout(() => el.classList.remove(cls), ms);
+        }
+
+        return {
+            ballXY, elXY, popText, dust,
+            speedGun(kmh, variation) {
+                const el = $('speedGun'); if (!el) return;
+                const names = { seam: 'SEAM', inswing: 'IN-SWING', outswing: 'OUT-SWING', legspin: 'LEG-SPIN', offspin: 'OFF-SPIN' };
+                el.innerHTML = `<small>${names[variation] || 'DELIVERY'}</small><b>${Math.round(kmh)}</b> <span>km/h</span>`;
+                if (el.animate) el.animate([
+                    { opacity: 0, transform: 'translateX(-24px)' },
+                    { opacity: 1, transform: 'translateX(0)', offset: 0.1 },
+                    { opacity: 1, transform: 'translateX(0)', offset: 0.8 },
+                    { opacity: 0, transform: 'translateX(-10px)' }
+                ], { duration: 2800, fill: 'forwards' });
+            },
+            hit(timing) {
+                const p = ballXY();
+                if (timing === 'perfect') { sparks(p.x, p.y, 30, ['#facc15', '#fff', '#fde68a']); shake(0.22); }
+                else if (timing === 'good') sparks(p.x, p.y, 14, ['#fff', '#fde68a']);
+                else if (timing === 'early' || timing === 'late') sparks(p.x, p.y, 6, ['#cbd5e1']);
+                const label = { perfect: ['PERFECT!', 'gold'], good: ['GOOD', 'green'], early: ['TOO EARLY', 'red'], late: ['TOO LATE', 'red'], miss: ['MISSED', 'red'] }[timing];
+                if (label && isLocalBatting()) {
+                    const b = elXY('batterFigure', 0.1);
+                    popText(label[0], label[1], { x: b.x, y: b.y - 10 });
+                }
+            },
+            wicket() {
+                flash('rgba(239,68,68,0.55)', 600);
+                shake(1);
+                cheerCrowd(1600);
+                const s = elXY('batterStumps', 0.3);
+                chips(s.x, s.y);
+                document.querySelectorAll('.fielder').forEach(f => {
+                    f.style.animationDelay = `${(Math.random() * 0.25).toFixed(2)}s`;
+                    hop(f, 'celebrate', 1800);
+                });
+                hop($('bowlerFigure'), 'cheer', 1800);
+            },
+            four() {
+                flash('rgba(59,130,246,0.35)', 450);
+                shake(0.35);
+                cheerCrowd(1500);
+                ropeFlash();
+                confetti(45);
+                hop($('batterFigure'), 'cheer', 1300);
+            },
+            six() {
+                flash('rgba(250,204,21,0.45)', 650);
+                shake(0.7);
+                cheerCrowd(2400);
+                ropeFlash();
+                confetti(170);
+                hop($('batterFigure'), 'cheer', 1600);
+            },
+            milestone() {
+                flash('rgba(250,204,21,0.4)', 700);
+                cheerCrowd(2600);
+                confetti(120);
+                hop($('batterFigure'), 'cheer', 2000);
+            }
+        };
+    })();
+
+    // ball trail: a short comet tail makes the real speed readable
+    const TRAIL_N = 8;
+    function ensureTrail() {
+        if (document.querySelector('.ball-trail')) return;
+        const stage = $('cameraStage'), ball = $('ball');
+        if (!stage || !ball) return;
+        for (let i = 0; i < TRAIL_N; i++) {
+            const t = document.createElement('div');
+            t.className = 'ball-trail';
+            stage.insertBefore(t, ball);
+        }
+    }
+    function drawTrail(sx, sy, lift, scale) {
+        ensureTrail();
+        const tr = state.trail;
+        tr.push({ sx, sy, lift, scale });
+        if (tr.length > TRAIL_N) tr.shift();
+        const els = document.querySelectorAll('.ball-trail');
+        els.forEach((e, i) => {
+            const p = tr[i - (TRAIL_N - tr.length)];
+            if (!p || i === TRAIL_N - 1) { e.style.opacity = '0'; return; }
+            const k = (i + 1) / TRAIL_N;
+            e.style.opacity = (0.08 + 0.34 * k).toFixed(2);
+            e.style.left = `${p.sx}%`; e.style.top = `${p.sy}%`;
+            e.style.transform = `translate(-50%, -50%) translateY(${-p.lift.toFixed(1)}px) scale(${(p.scale * (0.35 + 0.55 * k)).toFixed(2)})`;
+        });
+    }
+    function clearTrail() {
+        state.trail = [];
+        document.querySelectorAll('.ball-trail').forEach(e => { e.style.opacity = '0'; });
     }
 
     // ---------- ball drawing (screen % + height in px) ----------
@@ -739,6 +1050,7 @@
         const r = clamp((sy - 23) / 62, 0, 1.2);
         const scale = 0.7 + 0.5 * r;
         const lift = h * (0.6 + 0.5 * r);
+        drawTrail(sx, sy, lift, scale);
         ball.style.opacity = '1';
         ball.style.left = `${sx}%`;
         ball.style.top = `${sy}%`;
@@ -923,6 +1235,7 @@
                 : `${(delivery.variation === 'legspin' ? 'Leg-spin' : delivery.variation === 'offspin' ? 'Off-spin' : delivery.variation === 'inswing' ? 'In-swing' : delivery.variation === 'outswing' ? 'Out-swing' : 'Seam')} — ball on its way.`);
 
             state.flightT0 = performance.now();
+            FX.speedGun(delivery.speed, delivery.variation);
             let bounced = false;
             let aiSwung = false;
 
@@ -934,7 +1247,7 @@
                 drawBallScreen(sc.x, sc.y, p.h);
                 const tc = $('timingCursor'); if (tc) tc.style.left = `${(el / plan.T) * 100}%`;
 
-                if (!bounced && el >= plan.tb) { bounced = true; SoundFX.pitchBounce(); }
+                if (!bounced && el >= plan.tb) { bounced = true; SoundFX.pitchBounce(); FX.dust(FX.ballXY()); }
                 if (aiSwings && !aiSwung && el >= plan.T - PH.swingMs) {
                     aiSwung = true;
                     playSwingAnim(aiBatterShot.type);
@@ -1345,6 +1658,9 @@
         if (outcome.contacted) {
             if (shot.type === 'defend') SoundFX.batDefend();
             else SoundFX.batCrack(shot.timing === 'perfect' ? 1.25 : 1.0);
+            FX.hit(shot.timing);
+        } else if (shot.type !== 'leave' && shot.timing && shot.timing !== 'none') {
+            FX.hit('miss');
         }
         // the ball no longer needs the delivery frames recorded separately: keep recording for the whole ball
         if (outcome.kind === 'sim') playSim(delivery, shot, outcome);
@@ -1595,6 +1911,7 @@
         showEl('runningPanel', 'none');
         state.decide = null;
         resetRunnerVisuals();
+        resetBowlerVisual();
         resetFielders(0.9);
 
         if (outcome.isOut) {
@@ -1602,14 +1919,17 @@
             SoundFX.stumpsShatter();
             SoundFX.crowdRoar(false);
             showBanner(outcome.outType === 'lbw' ? 'LBW!' : 'OUT!', outcome.commentary);
+            FX.wicket();
         } else if (outcome.boundary === 6) {
             umpireSignal('six');
             SoundFX.crowdRoar(true);
             showBanner('SIX!', outcome.commentary);
+            FX.six();
         } else if (outcome.boundary === 4) {
             umpireSignal('four');
             SoundFX.crowdRoar(true);
             showBanner('FOUR!', outcome.commentary);
+            FX.four();
         } else {
             if (outcome.extra === 'wide' || outcome.extra === 'noball') umpireSignal('wide');
             showBanner('', outcome.commentary);
@@ -1630,7 +1950,18 @@
         const batRuns = outcome.batRuns || 0;
 
         if (st) {
+            const before50 = st.batRuns;
             st.batRuns += batRuns;
+            const crossed = [100, 50].find(m => before50 < m && st.batRuns >= m);
+            if (crossed && !outcome.isOut) {
+                const nm = st.name || 'Batter';
+                setTimeout(() => {
+                    if (state.matchOver) return;
+                    showBanner(crossed === 100 ? 'CENTURY!' : 'FIFTY!', `${nm} reaches ${crossed}!`, 2600);
+                    FX.milestone();
+                    SoundFX.crowdRoar(true);
+                }, 1100);
+            }
             if (outcome.extra !== 'wide') st.batBalls += 1;
             if (outcome.boundary === 4) st.fours += 1;
             if (outcome.boundary === 6) st.sixes += 1;
